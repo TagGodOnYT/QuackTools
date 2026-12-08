@@ -1,9 +1,81 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
-
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>QuackTools</AssemblyName>
+    <RootNamespace>QuackTools</RootNamespace>
+    <GamePath Condition="'$(GamePath)' == ''">I:\SteamLibrary\steamapps\common\QuackHuntersDemo</GamePath>
+    <ManagedPath>$(GamePath)\Quack Hunters_Data\Managed</ManagedPath>
+    <MelonPath>$(GamePath)\MelonLoader\net35</MelonPath>
+    <QuackApiPath Condition="'$(QuackApiPath)' == ''">$(GamePath)\Mods\QuackAPI.dll</QuackApiPath>
+    <DeployMod Condition="'$(DeployMod)' == ''">true</DeployMod>
   </PropertyGroup>
-
+  <ItemGroup>
+    <Reference Include="MelonLoader">
+      <HintPath>$(MelonPath)\MelonLoader.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(MelonPath)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="QuackAPI">
+      <HintPath>$(QuackApiPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedPath)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedPath)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(ManagedPath)\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(ManagedPath)\UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Runtime">
+      <HintPath>$(ManagedPath)\Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="FishNet.Runtime">
+      <HintPath>$(ManagedPath)\FishNet.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Runtime.Systems.Networked">
+      <HintPath>$(ManagedPath)\Runtime.Systems.Networked.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Runtime.Systems.Inventory">
+      <HintPath>$(ManagedPath)\Runtime.Systems.Inventory.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Runtime.Systems.Items">
+      <HintPath>$(ManagedPath)\Runtime.Systems.Items.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Infernalis">
+      <HintPath>$(ManagedPath)\Infernalis.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Facepunch.Steamworks.Win64">
+      <HintPath>$(ManagedPath)\Facepunch.Steamworks.Win64.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="ValidateGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'%(Reference.HintPath)' != '' And !Exists('%(Reference.HintPath)')" Text="Missing dependency: %(Reference.HintPath). Build QuackAPI first and verify GamePath." />
+  </Target>
+  <Target Name="DeployQuackTools" AfterTargets="Build" Condition="'$(DeployMod)' == 'true'">
+    <MakeDir Directories="$(GamePath)\Mods" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GamePath)\Mods" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
