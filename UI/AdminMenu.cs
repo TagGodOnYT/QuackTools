@@ -26,6 +26,10 @@ namespace QuackTools.UI
         private Player? _slotPlayer;
         private int _slotContainer;
         private string _worldSearch = "";
+        private string _activityKind = "";
+        private string _activityClient = "";
+        private IReadOnlyList<int>? _containerIds;
+        private Player? _containerPlayer;
         private int _worldPage;
         private WorldObject? _worldSelected;
         private bool _worldCaptured;
@@ -72,6 +76,8 @@ namespace QuackTools.UI
             ClearWorld();
             _slots = null;
             _slotPlayer = null;
+            _containerIds = null;
+            _containerPlayer = null;
             _activity = Array.Empty<ActivityRecord>();
             if (_ownsCursor)
             {
@@ -99,6 +105,8 @@ namespace QuackTools.UI
                 ClearWorld();
                 _slots = null;
                 _slotPlayer = null;
+                _containerIds = null;
+                _containerPlayer = null;
                 if (_pending != PendingAction.Unban || Server.State != SessionState.Offline)
                 {
                     Cancel();
@@ -114,6 +122,18 @@ namespace QuackTools.UI
 
         private void DrawWindow(int id)
         {
+            // An opaque content panel. We are inspecting ducks, not looking through the menu at them.
+            var originalColor = GUI.color;
+            try
+            {
+                GUI.color = new Color(0.10f, 0.12f, 0.15f, 1f);
+                GUI.DrawTexture(new Rect(2f, 20f, _window.width - 4f, _window.height - 22f), Texture2D.whiteTexture);
+            }
+            finally
+            {
+                GUI.color = originalColor;
+            }
+
             GUILayout.BeginHorizontal();
             GUILayout.Label($"Session: {Server.State} | Players: {Server.PlayerCount}");
             GUILayout.FlexibleSpace();
@@ -233,6 +253,35 @@ namespace QuackTools.UI
 
             GUILayout.Space(8);
             GUILayout.Label("Inventory (game-defined IDs)");
+            if (!ReferenceEquals(_containerPlayer, player))
+            {
+                _containerIds = null;
+                _containerPlayer = player;
+            }
+
+            if (GUILayout.Button("Discover configured containers"))
+            {
+                _containerIds = null;
+                _message = Read(() =>
+                {
+                    _containerIds = player.Inventory.GetContainerIds();
+                    return _containerIds == null ? "Inventory setup unavailable." : $"Found {_containerIds.Count} configured container IDs.";
+                });
+            }
+
+            if (_containerIds != null)
+            {
+                GUILayout.Label("Choose a configured container:");
+                foreach (var id in _containerIds)
+                {
+                    if (GUILayout.Button($"Container {id}"))
+                    {
+                        _container = id.ToString(CultureInfo.InvariantCulture);
+                        _slots = null;
+                    }
+                }
+            }
+
             GUILayout.Label($"Module: {Read(() => player.Inventory.IsAvailable ? "Available" : "Unavailable")}");
             GUILayout.BeginHorizontal();
             GUILayout.Label("Container");
@@ -420,6 +469,19 @@ namespace QuackTools.UI
                 GUILayout.Label($"Owner: {obj.OwnerId?.ToString() ?? "None"}");
                 GUILayout.Label($"Player avatar: {obj.IsPlayerAvatar} | Scene object: {obj.IsSceneObject}");
                 GUILayout.Label($"Position: {obj.Position:F2} | Rotation: {obj.Rotation.eulerAngles:F1}");
+                if (obj.Item != null)
+                {
+                    GUILayout.Label("Native item");
+                    GUILayout.Label($"Item ID: {obj.Item.ItemId?.ToString() ?? "Unavailable"} | Amount: {obj.Item.Amount?.ToString() ?? "Unavailable"}");
+                    GUILayout.Label($"Picked up: {obj.Item.IsPickedUp?.ToString() ?? "Unavailable"}");
+                }
+
+                if (obj.Creature != null)
+                {
+                    GUILayout.Label("Native creature");
+                    GUILayout.Label($"Animal: {obj.Creature.IsAnimal?.ToString() ?? "Unavailable"} | Alive: {obj.Creature.IsAlive?.ToString() ?? "Unavailable"}");
+                    GUILayout.Label($"Health: {Format(obj.Creature.Health)} / {Format(obj.Creature.MaxHealth)}");
+                }
                 foreach (var type in obj.BehaviourTypes)
                 {
                     GUILayout.Label(type);
@@ -453,11 +515,34 @@ namespace QuackTools.UI
             }
 
             GUILayout.EndHorizontal();
-            GUILayout.Label($"{_activity.Count} captured events | newest first");
-            _activityScroll = GUILayout.BeginScrollView(_activityScroll);
-            foreach (var record in _activity.Reverse())
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Event type");
+            _activityKind = GUILayout.TextField(_activityKind, 64);
+            GUILayout.Label("Client ID");
+            _activityClient = GUILayout.TextField(_activityClient, 10, GUILayout.Width(75));
+            if (GUILayout.Button("Reset filters", GUILayout.Width(100)))
             {
-                GUILayout.Label($"{record.TimestampUtc.ToLocalTime():HH:mm:ss} [{record.Kind}] {record.Message}");
+                _activityKind = "";
+                _activityClient = "";
+            }
+
+            GUILayout.EndHorizontal();
+            bool hasClient = !string.IsNullOrWhiteSpace(_activityClient);
+            bool validClient = int.TryParse(_activityClient, out int clientId) && clientId >= 0;
+            var matches = _activity.Where(record =>
+                (string.IsNullOrWhiteSpace(_activityKind) || record.Kind.IndexOf(_activityKind.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) &&
+                (!hasClient || (validClient && record.ClientId == clientId))).ToArray();
+            GUILayout.Label($"{matches.Length}/{_activity.Count} captured records | newest first");
+            if (hasClient && !validClient)
+            {
+                GUILayout.Label("Enter a valid client ID or leave it blank.");
+            }
+
+            _activityScroll = GUILayout.BeginScrollView(_activityScroll);
+            foreach (var record in matches.Reverse())
+            {
+                string aggregate = record.Count > 1 ? $" (x{record.Count}, since {record.FirstTimestampUtc.ToLocalTime():HH:mm:ss})" : "";
+                GUILayout.Label($"{record.TimestampUtc.ToLocalTime():HH:mm:ss} [{record.Kind}]{aggregate} {record.Message}");
             }
 
             GUILayout.EndScrollView();
