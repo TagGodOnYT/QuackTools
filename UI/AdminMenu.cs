@@ -10,7 +10,7 @@ namespace QuackTools.UI
 {
     internal sealed class AdminMenu
     {
-        private enum Tab { Players, Bans, World, Activity, Status }
+        private enum Tab { Players, Bans, World, Items, Activity, Status }
         private enum PendingAction { None, Kick, Ban, Unban }
 
         private readonly int _windowId = "QuackTools.AdminMenu".GetHashCode();
@@ -20,6 +20,13 @@ namespace QuackTools.UI
         private Vector2 _banScroll;
         private Vector2 _worldScroll;
         private Vector2 _activityScroll;
+        private Vector2 _itemsScroll;
+        private readonly Dictionary<int, Item> _definitions = new Dictionary<int, Item>();
+        private IReadOnlyList<Item> _catalog = Array.Empty<Item>();
+        private Item? _selectedItem;
+        private string _itemSearch = "";
+        private int _itemPage;
+        private bool _catalogCaptured;
         private IReadOnlyList<WorldObject> _world = Array.Empty<WorldObject>();
         private IReadOnlyList<ActivityRecord> _activity = Array.Empty<ActivityRecord>();
         private IReadOnlyList<InventorySlot>? _slots;
@@ -74,6 +81,7 @@ namespace QuackTools.UI
             _open = false;
             Cancel();
             ClearWorld();
+            ClearCatalog();
             _slots = null;
             _slotPlayer = null;
             _containerIds = null;
@@ -103,6 +111,10 @@ namespace QuackTools.UI
             {
                 _selected = null;
                 ClearWorld();
+                if (Server.State != SessionState.Offline)
+                {
+                    ClearCatalog();
+                }
                 _slots = null;
                 _slotPlayer = null;
                 _containerIds = null;
@@ -143,7 +155,7 @@ namespace QuackTools.UI
             }
 
             GUILayout.EndHorizontal();
-            var next = (Tab)GUILayout.Toolbar((int)_tab, new[] { "Players", "Bans", "World", "Activity", "Status" });
+            var next = (Tab)GUILayout.Toolbar((int)_tab, new[] { "Players", "Bans", "World", "Items", "Activity", "Status" });
             if (next != _tab)
             {
                 _tab = next;
@@ -162,6 +174,10 @@ namespace QuackTools.UI
             else if (_tab == Tab.World)
             {
                 DrawWorld();
+            }
+            else if (_tab == Tab.Items)
+            {
+                DrawItems();
             }
             else if (_tab == Tab.Activity)
             {
@@ -285,14 +301,14 @@ namespace QuackTools.UI
             GUILayout.Label($"Module: {Read(() => player.Inventory.IsAvailable ? "Available" : "Unavailable")}");
             GUILayout.BeginHorizontal();
             GUILayout.Label("Container");
-            _container = GUILayout.TextField(_container, 10, GUILayout.Width(65));
+            _container = GUILayout.TextField(_container, 11, GUILayout.Width(105));
             GUILayout.Label("Item");
-            _item = GUILayout.TextField(_item, 10, GUILayout.Width(65));
+            _item = GUILayout.TextField(_item, 11, GUILayout.Width(105));
             GUILayout.EndHorizontal();
-            if (int.TryParse(_container, out int container) && container >= 0)
+            if (int.TryParse(_container, out int container))
             {
                 GUILayout.Label($"Container size: {Read(() => player.Inventory.GetContainerSize(container)?.ToString() ?? "Unavailable")}");
-                if (int.TryParse(_item, out int item) && item >= 0)
+                if (int.TryParse(_item, out int item))
                 {
                     GUILayout.Label($"Item count: {Read(() => player.Inventory.Count(container, item)?.ToString() ?? "Unavailable")}");
                 }
@@ -305,6 +321,14 @@ namespace QuackTools.UI
                     _message = Read(() =>
                     {
                         _slots = player.Inventory.GetSlots(container);
+                        if (_slots != null)
+                        {
+                            foreach (var id in _slots.Where(slot => slot.ItemId.HasValue).Select(slot => slot.ItemId!.Value).Distinct())
+                            {
+                                ResolveDefinition(id);
+                            }
+                        }
+
                         return _slots == null ? "Container unavailable." : $"Captured {_slots.Count} slots.";
                     });
                 }
@@ -314,7 +338,7 @@ namespace QuackTools.UI
                     GUILayout.Label("Captured slots (refresh after changes)");
                     foreach (var slot in _slots.Take(64))
                     {
-                        GUILayout.Label(slot.IsEmpty ? $"Slot {slot.Index}: Empty" : $"Slot {slot.Index}: Item {slot.ItemId} x{slot.Amount}");
+                        GUILayout.Label(slot.IsEmpty ? $"Slot {slot.Index}: Empty" : $"Slot {slot.Index}: {ItemLabel(slot.ItemId)} x{slot.Amount}");
                     }
 
                     if (_slots.Count > 64)
@@ -457,6 +481,10 @@ namespace QuackTools.UI
                 if (GUILayout.Button($"{obj.Id}: {obj.Name}"))
                 {
                     _worldSelected = obj;
+                    if (obj.Item?.ItemId is int itemId)
+                    {
+                        ResolveDefinition(itemId);
+                    }
                 }
             }
 
@@ -471,7 +499,7 @@ namespace QuackTools.UI
                 GUILayout.Label($"Position: {obj.Position:F2} | Rotation: {obj.Rotation.eulerAngles:F1}");
                 if (obj.Item != null)
                 {
-                    GUILayout.Label("Native item");
+                    GUILayout.Label($"Native item: {ItemLabel(obj.Item.ItemId)}");
                     GUILayout.Label($"Item ID: {obj.Item.ItemId?.ToString() ?? "Unavailable"} | Amount: {obj.Item.Amount?.ToString() ?? "Unavailable"}");
                     GUILayout.Label($"Picked up: {obj.Item.IsPickedUp?.ToString() ?? "Unavailable"}");
                 }
@@ -487,6 +515,142 @@ namespace QuackTools.UI
                     GUILayout.Label(type);
                 }
 
+                GUILayout.EndVertical();
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        private void ClearCatalog()
+        {
+            _catalog = Array.Empty<Item>();
+            _definitions.Clear();
+            _selectedItem = null;
+            _itemPage = 0;
+            _catalogCaptured = false;
+        }
+
+        private void ResolveDefinition(int id)
+        {
+            // Only resolve on capture/selection. Localization does not belong in every GUI frame.
+            if (_definitions.TryGetValue(id, out var previous) && previous.HasLocalizedName)
+            {
+                return;
+            }
+
+            try
+            {
+                var item = Item.Get(id);
+                if (item != null)
+                {
+                    _definitions[id] = item;
+                }
+            }
+            catch (Exception)
+            {
+                // A missing definition must not hide the actual inventory slot.
+            }
+        }
+
+        private string ItemLabel(int? id)
+        {
+            if (!id.HasValue)
+            {
+                return "Unknown item";
+            }
+
+            return _definitions.TryGetValue(id.Value, out var item)
+                ? $"{item.Name} ({id.Value})"
+                : $"Item {id.Value}";
+        }
+
+        private void DrawItems()
+        {
+            if (!Server.HasHostAuthority && Server.State != SessionState.Offline)
+            {
+                GUILayout.Label("Inspect item definitions offline or in a lobby you host.");
+                return;
+            }
+
+            GUILayout.Label("Native item configuration catalog (read-only)");
+            if (GUILayout.Button("Capture item catalog"))
+            {
+                ClearCatalog();
+                _message = Read(() =>
+                {
+                    if (!Item.IsAvailable)
+                    {
+                        return "Item configuration provider unavailable.";
+                    }
+
+                    _catalog = Item.List;
+                    foreach (var item in _catalog)
+                    {
+                        _definitions[item.Id] = item;
+                    }
+
+                    _catalogCaptured = true;
+                    return $"Captured {_catalog.Count} unique item definitions.";
+                });
+            }
+
+            if (!_catalogCaptured)
+            {
+                GUILayout.Label("Capture after the game has initialized its item configuration.");
+                return;
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Search");
+            var search = GUILayout.TextField(_itemSearch, 128);
+            if (search != _itemSearch)
+            {
+                _itemSearch = search;
+                _itemPage = 0;
+            }
+
+            GUILayout.EndHorizontal();
+            string query = _itemSearch.Trim();
+            var matches = _catalog.Where(item => query.Length == 0 ||
+                item.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                item.AssetName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                item.Category.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                item.Id.ToString(CultureInfo.InvariantCulture) == query).ToArray();
+            int last = Math.Max(0, (matches.Length - 1) / WorldPageSize);
+            _itemPage = Math.Min(_itemPage, last);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Previous"))
+            {
+                _itemPage = Math.Max(0, _itemPage - 1);
+                _itemsScroll = Vector2.zero;
+            }
+
+            GUILayout.Label($"{matches.Length}/{_catalog.Count} items | {_itemPage + 1}/{last + 1}");
+            if (GUILayout.Button("Next"))
+            {
+                _itemPage = Math.Min(last, _itemPage + 1);
+                _itemsScroll = Vector2.zero;
+            }
+
+            GUILayout.EndHorizontal();
+            _itemsScroll = GUILayout.BeginScrollView(_itemsScroll);
+            foreach (var item in matches.Skip(_itemPage * WorldPageSize).Take(WorldPageSize))
+            {
+                if (GUILayout.Button($"{item.Name} ({item.Id})"))
+                {
+                    _selectedItem = item;
+                }
+            }
+
+            if (_selectedItem != null)
+            {
+                var item = _selectedItem;
+                GUILayout.BeginVertical(GUI.skin.box);
+                GUILayout.Label(item.Name);
+                GUILayout.Label($"ID: {item.Id} | Asset: {item.AssetName}");
+                GUILayout.Label($"Max stack: {item.MaxStackSize} | Flags: {item.Category}");
+                GUILayout.Label($"Localized name: {item.HasLocalizedName}");
+                GUILayout.Label(item.Description ?? "Description unavailable.");
                 GUILayout.EndVertical();
             }
 
