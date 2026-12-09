@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using QuackAPI.API.Enums;
@@ -9,7 +10,7 @@ namespace QuackTools.UI
 {
     internal sealed class AdminMenu
     {
-        private enum Tab { Players, Bans, Status }
+        private enum Tab { Players, Bans, World, Activity, Status }
         private enum PendingAction { None, Kick, Ban, Unban }
 
         private readonly int _windowId = "QuackTools.AdminMenu".GetHashCode();
@@ -17,6 +18,18 @@ namespace QuackTools.UI
         private Vector2 _playersScroll;
         private Vector2 _detailsScroll;
         private Vector2 _banScroll;
+        private Vector2 _worldScroll;
+        private Vector2 _activityScroll;
+        private IReadOnlyList<WorldObject> _world = Array.Empty<WorldObject>();
+        private IReadOnlyList<ActivityRecord> _activity = Array.Empty<ActivityRecord>();
+        private IReadOnlyList<InventorySlot>? _slots;
+        private Player? _slotPlayer;
+        private int _slotContainer;
+        private string _worldSearch = "";
+        private int _worldPage;
+        private WorldObject? _worldSelected;
+        private bool _worldCaptured;
+        private const int WorldPageSize = 30;
         private bool _open;
         private bool _ownsCursor;
         private CursorLockMode _oldLock;
@@ -56,6 +69,10 @@ namespace QuackTools.UI
         {
             _open = false;
             Cancel();
+            ClearWorld();
+            _slots = null;
+            _slotPlayer = null;
+            _activity = Array.Empty<ActivityRecord>();
             if (_ownsCursor)
             {
                 // Don't undo a cursor change another game screen made while we were open.
@@ -79,6 +96,9 @@ namespace QuackTools.UI
             if (!Server.HasHostAuthority)
             {
                 _selected = null;
+                ClearWorld();
+                _slots = null;
+                _slotPlayer = null;
                 if (_pending != PendingAction.Unban || Server.State != SessionState.Offline)
                 {
                     Cancel();
@@ -103,7 +123,7 @@ namespace QuackTools.UI
             }
 
             GUILayout.EndHorizontal();
-            var next = (Tab)GUILayout.Toolbar((int)_tab, new[] { "Players", "Bans", "Status" });
+            var next = (Tab)GUILayout.Toolbar((int)_tab, new[] { "Players", "Bans", "World", "Activity", "Status" });
             if (next != _tab)
             {
                 _tab = next;
@@ -118,6 +138,14 @@ namespace QuackTools.UI
             else if (_tab == Tab.Bans)
             {
                 DrawBans();
+            }
+            else if (_tab == Tab.World)
+            {
+                DrawWorld();
+            }
+            else if (_tab == Tab.Activity)
+            {
+                DrawActivity();
             }
             else
             {
@@ -163,6 +191,8 @@ namespace QuackTools.UI
                     if (!ReferenceEquals(_selected, player))
                     {
                         _selected = player;
+                        _slots = null;
+                        _slotPlayer = null;
                         Cancel();
                         _message = "";
                     }
@@ -216,6 +246,32 @@ namespace QuackTools.UI
                 if (int.TryParse(_item, out int item) && item >= 0)
                 {
                     GUILayout.Label($"Item count: {Read(() => player.Inventory.Count(container, item)?.ToString() ?? "Unavailable")}");
+                }
+
+                if (GUILayout.Button("Capture inventory slots"))
+                {
+                    _slots = null;
+                    _slotPlayer = player;
+                    _slotContainer = container;
+                    _message = Read(() =>
+                    {
+                        _slots = player.Inventory.GetSlots(container);
+                        return _slots == null ? "Container unavailable." : $"Captured {_slots.Count} slots.";
+                    });
+                }
+
+                if (_slots != null && ReferenceEquals(_slotPlayer, player) && _slotContainer == container)
+                {
+                    GUILayout.Label("Captured slots (refresh after changes)");
+                    foreach (var slot in _slots.Take(64))
+                    {
+                        GUILayout.Label(slot.IsEmpty ? $"Slot {slot.Index}: Empty" : $"Slot {slot.Index}: Item {slot.ItemId} x{slot.Amount}");
+                    }
+
+                    if (_slots.Count > 64)
+                    {
+                        GUILayout.Label("Only the first 64 slots are displayed.");
+                    }
                 }
             }
 
@@ -275,6 +331,133 @@ namespace QuackTools.UI
                 }
 
                 GUILayout.EndVertical();
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        private void ClearWorld()
+        {
+            _world = Array.Empty<WorldObject>();
+            _worldSelected = null;
+            _worldPage = 0;
+            _worldCaptured = false;
+        }
+
+        private void DrawWorld()
+        {
+            if (!World.IsAvailable)
+            {
+                GUILayout.Label("Host a lobby to inspect its network objects.");
+                return;
+            }
+
+            GUILayout.Label($"Active scene: {Read(() => World.ActiveScene ?? "Unavailable")}");
+            GUILayout.Label($"Loaded scenes: {Read(() => string.Join(", ", World.LoadedScenes))}");
+            if (GUILayout.Button("Capture world snapshot"))
+            {
+                ClearWorld();
+                _message = Read(() =>
+                {
+                    _world = World.Snapshot();
+                    _worldCaptured = true;
+                    return $"Captured {_world.Count} spawned objects.";
+                });
+            }
+
+            if (!_worldCaptured)
+            {
+                GUILayout.Label("Capture a snapshot first. No live world scanning.");
+                return;
+            }
+
+            GUILayout.Label("Snapshot only; refresh after changes.");
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Search");
+            var search = GUILayout.TextField(_worldSearch, 128);
+            if (search != _worldSearch)
+            {
+                _worldSearch = search;
+                _worldPage = 0;
+            }
+
+            GUILayout.EndHorizontal();
+            var matches = _world.Where(obj => string.IsNullOrWhiteSpace(_worldSearch) ||
+                obj.Name.IndexOf(_worldSearch, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                obj.Id.ToString().IndexOf(_worldSearch, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                obj.BehaviourTypes.Any(type => type.IndexOf(_worldSearch, StringComparison.OrdinalIgnoreCase) >= 0)).ToArray();
+
+            int lastPage = Math.Max(0, (matches.Length - 1) / WorldPageSize);
+            _worldPage = Math.Min(_worldPage, lastPage);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Previous"))
+            {
+                _worldPage = Math.Max(0, _worldPage - 1);
+            }
+
+            GUILayout.Label($"{matches.Length} matches | {_worldPage + 1}/{lastPage + 1}");
+            if (GUILayout.Button("Next"))
+            {
+                _worldPage = Math.Min(lastPage, _worldPage + 1);
+            }
+
+            GUILayout.EndHorizontal();
+            _worldScroll = GUILayout.BeginScrollView(_worldScroll);
+            foreach (var obj in matches.Skip(_worldPage * WorldPageSize).Take(WorldPageSize))
+            {
+                if (GUILayout.Button($"{obj.Id}: {obj.Name}"))
+                {
+                    _worldSelected = obj;
+                }
+            }
+
+            if (_worldSelected != null)
+            {
+                var obj = _worldSelected;
+                GUILayout.BeginVertical(GUI.skin.box);
+                GUILayout.Label($"{obj.Name} | ID {obj.Id}");
+                GUILayout.Label($"Scene: {obj.Scene}");
+                GUILayout.Label($"Owner: {obj.OwnerId?.ToString() ?? "None"}");
+                GUILayout.Label($"Player avatar: {obj.IsPlayerAvatar} | Scene object: {obj.IsSceneObject}");
+                GUILayout.Label($"Position: {obj.Position:F2} | Rotation: {obj.Rotation.eulerAngles:F1}");
+                foreach (var type in obj.BehaviourTypes)
+                {
+                    GUILayout.Label(type);
+                }
+
+                GUILayout.EndVertical();
+            }
+
+            GUILayout.EndScrollView();
+        }
+
+        private void DrawActivity()
+        {
+            if (!Server.HasHostAuthority && Server.State != SessionState.Offline)
+            {
+                _activity = Array.Empty<ActivityRecord>();
+                GUILayout.Label("Host activity is unavailable in another host's lobby.");
+                return;
+            }
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Refresh history"))
+            {
+                _activity = Activity.Records;
+            }
+
+            if (GUILayout.Button("Clear history"))
+            {
+                Activity.Clear();
+                _activity = Array.Empty<ActivityRecord>();
+            }
+
+            GUILayout.EndHorizontal();
+            GUILayout.Label($"{_activity.Count} captured events | newest first");
+            _activityScroll = GUILayout.BeginScrollView(_activityScroll);
+            foreach (var record in _activity.Reverse())
+            {
+                GUILayout.Label($"{record.TimestampUtc.ToLocalTime():HH:mm:ss} [{record.Kind}] {record.Message}");
             }
 
             GUILayout.EndScrollView();

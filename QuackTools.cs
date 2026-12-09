@@ -4,7 +4,7 @@ using QuackAPI.Plugins;
 using UnityEngine;
 using QuackTools.UI;
 
-[assembly: MelonInfo(typeof(QuackTools.Bootstrap), "QuackTools", "0.1.0", "Nexa")]
+[assembly: MelonInfo(typeof(QuackTools.Bootstrap), "QuackTools", "0.2.0", "Nexa")]
 [assembly: MelonGame("VampireSquid", "Quack Hunters")]
 
 namespace QuackTools
